@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -c \":*)",
+      "Bash(pip install APScheduler==3.10.4 --quiet)",
+      "Bash(pip install APScheduler==3.10.4)",
+      "Bash(npx tsc:*)",
+      "Bash(python -c \"import ast; ast.parse\\(open\\(''routes/agent.py''\\).read\\(\\)\\); print\\(''OK''\\)\")",
+      "Bash(find /c/Users/mjyot/Downloads/applyos-landing_1/applyos-landing -type d -not -path */node_modules* -not -path */.git* -not -path */landing_page_demo* -not -path */.vite*)",
+      "Bash(npx vite:*)"
+    ]
+  }
+}

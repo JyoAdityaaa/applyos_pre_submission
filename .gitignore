@@ -54,6 +54,10 @@ wheels/
 .installed.cfg
 *.egg
 
+# Backend runtime data (contain user profile info — do not commit)
+applyos-backend/schedule.json
+applyos-backend/scheduled_results.json
+
 # Logs
 logs
 *.log

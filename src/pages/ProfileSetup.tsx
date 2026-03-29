@@ -1,41 +1,87 @@
 import { Navbar } from "@/components/sections/Navbar"
 import { Button } from "@/components/ui/button"
-import { 
-  ArrowRight, ArrowLeft, Check, X, Upload, 
-  CheckCircle2, Zap, Plus, Trash2, Lock, ExternalLink,
-  AlertCircle
+import {
+  ArrowRight, ArrowLeft, Check, X, Upload,
+  CheckCircle2, Zap, Plus, Trash2, ExternalLink,
+  AlertCircle, Lock, Shield, Sparkles, Loader2
 } from "lucide-react"
 import { useState, useRef } from "react"
 import { useNavigate } from "react-router-dom"
+import { Eye, EyeOff, CheckCircle } from "lucide-react"
+import { encryptWithPin } from "@/utils/crypto"
+
+const DEFAULT_PROFILE = {
+  fullName: '', college: '', degree: '',
+  graduationYear: '', cgpa: '', phone: '',
+  city: '', linkedin: '', github: '', portfolio: '',
+  skills: [] as string[],
+  experienceLevel: '',
+  experienceDesc: '',
+  certifications: [] as string[],
+  targetRoles: [] as string[],
+  jobTypes: [] as string[],
+  locations: [] as string[],
+  minStipend: 10000,
+  platforms: ['Wellfound'] as string[],
+  dailyCap: 5,
+  fitThreshold: 70,
+  blacklisted: [] as string[],
+  resumeFile: null as File | null,
+  resumeSummary: '',
+  projects: [] as Array<{ name: string, techStack: string, description: string, url: string }>
+}
+
+type ProfileData = typeof DEFAULT_PROFILE
+
+function loadSavedProfile(): ProfileData {
+  try {
+    const raw = localStorage.getItem("applyos_profile")
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      return { ...DEFAULT_PROFILE, ...parsed, resumeFile: null }
+    }
+  } catch {}
+  return { ...DEFAULT_PROFILE }
+}
+
+type Credentials = Record<string, { email: string; password: string }>
+
+function loadSavedCredentials(): Credentials {
+  try {
+    return JSON.parse(localStorage.getItem("applyos_credentials") || "{}")
+  } catch { return {} }
+}
+
+const PLATFORM_LIST = [
+  { key: "wellfound", label: "Wellfound", loginUrl: "wellfound.com" },
+  { key: "unstop", label: "Unstop", loginUrl: "unstop.com" },
+  { key: "linkedin", label: "LinkedIn", loginUrl: "linkedin.com" },
+  { key: "ycombinator", label: "Y Combinator", loginUrl: "ycombinator.com/jobs" },
+]
 
 export default function ProfileSetup() {
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
+
   const [currentStep, setCurrentStep] = useState(1);
-  const [profileData, setProfileData] = useState({
-    fullName: '', college: '', degree: '',
-    graduationYear: '', cgpa: '', phone: '',
-    city: '', linkedin: '', github: '', portfolio: '',
-    skills: [] as string[],
-    experienceLevel: '',
-    experienceDesc: '',
-    certifications: [] as string[],
-    targetRoles: [] as string[],
-    jobTypes: [] as string[],
-    locations: [] as string[],
-    minStipend: 10000,
-    platforms: ['Wellfound'] as string[],
-    dailyCap: 5,
-    fitThreshold: 70,
-    blacklisted: [] as string[],
-    resumeFile: null as File | null,
-    resumeSummary: '',
-    projects: [] as Array<{
-      name: string, techStack: string,
-      description: string, url: string
-    }>
-  });
+  const [profileData, setProfileData] = useState<ProfileData>(loadSavedProfile);
+  const [credentials, setCredentials] = useState<Credentials>(loadSavedCredentials);
+  const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+
+  // Vault PIN modal state
+  const [vaultPinModal, setVaultPinModal] = useState(false);
+  const [vaultPin, setVaultPin] = useState("");
+  const [vaultPinConfirm, setVaultPinConfirm] = useState("");
+  const [vaultPinError, setVaultPinError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Resume parsing state
+  const [isParsing, setIsParsing] = useState(false);
+  const [parseResult, setParseResult] = useState<string | null>(null);
+  // Persistent resume filename (survives page reload; File object itself cannot be stored)
+  const [storedResumeName, setStoredResumeName] = useState<string | null>(
+    () => localStorage.getItem("applyos_resume_name")
+  );
 
   const [skillInput, setSkillInput] = useState('');
   const [certInput, setCertInput] = useState('');
@@ -60,7 +106,7 @@ export default function ProfileSetup() {
       if (profileData.targetRoles.length === 0) newErrors.targetRoles = true;
       if (profileData.jobTypes.length === 0) newErrors.jobTypes = true;
     } else if (step === 4) {
-      if (!profileData.resumeFile) newErrors.resumeFile = true;
+      if (!profileData.resumeFile && !storedResumeName) newErrors.resumeFile = true;
     }
     
     setErrors(newErrors);
@@ -80,10 +126,74 @@ export default function ProfileSetup() {
 
   const handleComplete = () => {
     validateStep(currentStep);
-    // Even if there are errors, continue to completion state per non-blocking requirement
-    console.log("Profile:", profileData);
-    setCurrentStep(5);
-    window.scrollTo(0, 0);
+    const hasCredentials = Object.values(credentials).some(c => c.email && c.password);
+    if (hasCredentials) {
+      setVaultPin(""); setVaultPinConfirm(""); setVaultPinError("");
+      setVaultPinModal(true);
+    } else {
+      doSaveProfile(null);
+    }
+  };
+
+  const doSaveProfile = async (pin: string | null) => {
+    setIsSaving(true);
+    try {
+      const { resumeFile, ...profileToSave } = profileData;
+      localStorage.setItem("applyos_profile", JSON.stringify(profileToSave));
+      const hasCredentials = Object.values(credentials).some(c => c.email && c.password);
+      if (pin && hasCredentials) {
+        const encrypted = await encryptWithPin(credentials, pin);
+        localStorage.setItem("applyos_credentials", encrypted);
+      } else {
+        localStorage.setItem("applyos_credentials", JSON.stringify(credentials));
+      }
+      setCurrentStep(5);
+      window.scrollTo(0, 0);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handlePinConfirm = async () => {
+    if (vaultPin.length < 4) { setVaultPinError("PIN must be at least 4 digits"); return; }
+    if (vaultPin !== vaultPinConfirm) { setVaultPinError("PINs don't match"); return; }
+    setVaultPinModal(false);
+    await doSaveProfile(vaultPin);
+  };
+
+  const handleParseResume = async () => {
+    if (!profileData.resumeFile) return;
+    setIsParsing(true);
+    setParseResult(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", profileData.resumeFile);
+      const res = await fetch("http://localhost:8000/api/parse-resume", { method: "POST", body: formData });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || "Parse failed"); }
+      const data = await res.json();
+      const parsed = data.profile as Record<string, unknown>;
+      let filled = 0;
+      const updates: Partial<ProfileData> = {};
+      const strFields = ["fullName","college","degree","graduationYear","cgpa","city","linkedin","github","portfolio","experienceLevel","experienceDesc","resumeSummary"] as const;
+      for (const f of strFields) {
+        if (parsed[f] && !profileData[f]) { (updates as Record<string, unknown>)[f] = parsed[f]; filled++; }
+      }
+      const listFields = ["skills","certifications","targetRoles"] as const;
+      for (const f of listFields) {
+        if (Array.isArray(parsed[f]) && (parsed[f] as unknown[]).length && !profileData[f].length) {
+          (updates as Record<string, unknown>)[f] = parsed[f]; filled++;
+        }
+      }
+      if (Array.isArray(parsed.projects) && parsed.projects.length && !profileData.projects.length) {
+        updates.projects = parsed.projects as ProfileData["projects"]; filled++;
+      }
+      setProfileData(prev => ({ ...prev, ...updates }));
+      setParseResult(`Auto-filled ${filled} field${filled !== 1 ? "s" : ""} from your resume`);
+    } catch (e) {
+      setParseResult(`Error: ${e instanceof Error ? e.message : "Parse failed — is the backend running?"}`);
+    } finally {
+      setIsParsing(false);
+    }
   };
 
   const handleMultiAdd = (e: React.KeyboardEvent<HTMLInputElement>, field: 'skills' | 'certifications' | 'targetRoles' | 'locations' | 'blacklisted', inputValue: string, setInputState: (val: string) => void) => {
@@ -123,8 +233,12 @@ export default function ProfileSetup() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file && file.type === 'application/pdf' && file.size <= 5 * 1024 * 1024) {
+    const allowed = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"];
+    if (file && (allowed.includes(file.type) || file.name.endsWith(".pdf") || file.name.endsWith(".docx") || file.name.endsWith(".txt")) && file.size <= 6 * 1024 * 1024) {
       setProfileData(prev => ({ ...prev, resumeFile: file }));
+      localStorage.setItem("applyos_resume_name", file.name);
+      setStoredResumeName(file.name);
+      setParseResult(null);
       setErrors(prev => { const newE = {...prev}; delete newE.resumeFile; return newE; });
     }
   };
@@ -181,7 +295,7 @@ export default function ProfileSetup() {
               <div className="font-display font-900 text-5xl uppercase text-ink mb-3">PROFILE COMPLETE</div>
               <div className="font-body text-lg text-inkMuted mb-8">Your agent is ready to work.</div>
               <div className="flex items-center justify-center gap-4">
-                <Button size="lg" className="bg-accent text-white font-display font-700 uppercase tracking-wide hover:bg-accentDark active:scale-95 text-base">
+                <Button size="lg" onClick={() => navigate("/dashboard")} className="bg-accent text-white font-display font-700 uppercase tracking-wide hover:bg-accentDark active:scale-95 text-base">
                   GO TO DASHBOARD <ArrowRight size={16} className="ml-2" />
                 </Button>
                 <Button variant="outline" size="lg" onClick={() => setCurrentStep(1)} className="font-display font-700 uppercase tracking-wide text-base">
@@ -729,19 +843,72 @@ export default function ProfileSetup() {
                   </div>
 
                   <div className="mb-8">
-                    <label className="block font-display font-700 text-sm uppercase tracking-wide text-ink mb-3">APPLY ON THESE PLATFORMS</label>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="border border-accent/30 bg-accent/5 rounded-xl p-4 flex items-center gap-3">
-                         <Lock size={16} className="text-accent" />
-                         <div className="font-display font-700 text-sm uppercase tracking-wide text-ink">Wellfound</div>
-                      </div>
-                      {["Internshala", "Unstop", "LinkedIn"].map(platform => (
-                        <div key={platform} className="border border-ink/10 bg-bg rounded-xl p-4 flex items-center gap-3">
-                          <input type="checkbox" disabled className="w-4 h-4" />
-                          <div className="font-display font-700 text-sm uppercase tracking-wide text-ink">{platform}</div>
-                          <div className="ml-auto bg-ink/8 text-inkMuted px-2 py-0.5 rounded-full font-mono text-xs">COMING SOON</div>
-                        </div>
-                      ))}
+                    <label className="block font-display font-700 text-sm uppercase tracking-wide text-ink mb-1">
+                      PLATFORM LOGIN SESSIONS
+                    </label>
+                    <p className="font-body text-xs text-inkMuted mb-4">
+                      Connect your accounts so the agent can log in and apply directly on your behalf.
+                      Credentials are stored only on your device.
+                    </p>
+                    <div className="space-y-3">
+                      {PLATFORM_LIST.map(({ key, label }) => {
+                        const cred = credentials[key] || { email: '', password: '' }
+                        const isConnected = !!(cred.email && cred.password)
+                        const showPw = showPasswords[key]
+                        return (
+                          <div key={key} className={`rounded-xl border p-4 transition-all ${isConnected ? 'border-green-500/30 bg-green-500/5' : 'border-ink/10 bg-bg'}`}>
+                            <div className="flex items-center justify-between mb-3">
+                              <div className="flex items-center gap-2">
+                                {isConnected
+                                  ? <CheckCircle size={14} className="text-green-500" />
+                                  : <div className="w-3.5 h-3.5 rounded-full border border-ink/30" />
+                                }
+                                <span className="font-display font-700 text-sm uppercase tracking-wide text-ink">{label}</span>
+                              </div>
+                              {isConnected && (
+                                <span className="font-mono text-[10px] text-green-500 uppercase tracking-widest">Connected</span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              <input
+                                type="email"
+                                placeholder="Email"
+                                className="w-full rounded-lg border border-ink/15 bg-surface px-3 h-9 font-body text-xs text-ink placeholder:text-inkMuted/40 focus:outline-none focus:border-accent transition-all"
+                                value={cred.email}
+                                onChange={e => setCredentials(prev => ({
+                                  ...prev,
+                                  [key]: { ...cred, email: e.target.value }
+                                }))}
+                              />
+                              <div className="relative">
+                                <input
+                                  type={showPw ? "text" : "password"}
+                                  placeholder="Password"
+                                  className="w-full rounded-lg border border-ink/15 bg-surface px-3 pr-9 h-9 font-body text-xs text-ink placeholder:text-inkMuted/40 focus:outline-none focus:border-accent transition-all"
+                                  value={cred.password}
+                                  onChange={e => setCredentials(prev => ({
+                                    ...prev,
+                                    [key]: { ...cred, password: e.target.value }
+                                  }))}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowPasswords(prev => ({ ...prev, [key]: !prev[key] }))}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-inkMuted/40 hover:text-inkMuted transition-colors"
+                                >
+                                  {showPw ? <EyeOff size={12} /> : <Eye size={12} />}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    <div className="mt-3 flex items-center gap-2 p-2.5 bg-blue-500/5 border border-blue-500/20 rounded-lg">
+                      <Shield size={11} className="text-blue-400 shrink-0" />
+                      <span className="font-mono text-[10px] text-blue-400/80">
+                        Credentials will be encrypted with AES-256-GCM + PBKDF2 (200k iterations). You'll set a PIN when saving.
+                      </span>
                     </div>
                   </div>
 
@@ -780,28 +947,76 @@ export default function ProfileSetup() {
                   </h2>
 
                   <div className="mb-8">
-                    {!profileData.resumeFile ? (
-                      <div 
+                    {profileData.resumeFile ? (
+                      /* New file selected this session */
+                      <div className="border-2 border-green-300 bg-green-50/50 rounded-2xl p-6 space-y-3">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-4">
+                            <CheckCircle2 className="size-10 text-green-600" />
+                            <div className="font-mono text-sm text-ink">{profileData.resumeFile.name}</div>
+                          </div>
+                          <Button variant="ghost" size="sm" onClick={() => {
+                            setProfileData(p => ({ ...p, resumeFile: null }));
+                            setStoredResumeName(null);
+                            localStorage.removeItem("applyos_resume_name");
+                            setParseResult(null);
+                          }}>
+                            Replace
+                          </Button>
+                        </div>
+                        {/* Parse Resume button */}
+                        <button
+                          onClick={handleParseResume}
+                          disabled={isParsing}
+                          className="w-full flex items-center justify-center gap-2 h-10 rounded-xl border border-accent/40 bg-accent/10 text-accent font-mono text-xs uppercase tracking-wide hover:bg-accent/20 transition-all disabled:opacity-50"
+                        >
+                          {isParsing
+                            ? <><Loader2 size={13} className="animate-spin" /> Parsing with Gemini...</>
+                            : <><Sparkles size={13} /> Parse & Auto-fill Profile</>
+                          }
+                        </button>
+                        {parseResult && (
+                          <div className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-mono ${parseResult.startsWith("Error") ? "bg-red-500/10 text-red-400 border border-red-500/20" : "bg-green-500/10 text-green-500 border border-green-500/20"}`}>
+                            {parseResult.startsWith("Error") ? <AlertCircle size={11} /> : <CheckCircle size={11} />}
+                            {parseResult}
+                          </div>
+                        )}
+                      </div>
+                    ) : storedResumeName ? (
+                      /* Resume uploaded in a previous session — no need to re-upload */
+                      <div className="border-2 border-accent/30 bg-accent/5 rounded-2xl p-6 space-y-3">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-4">
+                            <CheckCircle2 className="size-10 text-accent" />
+                            <div>
+                              <div className="font-mono text-sm text-ink">{storedResumeName}</div>
+                              <div className="font-body text-xs text-inkMuted mt-0.5">Resume already on file — no need to re-upload</div>
+                            </div>
+                          </div>
+                          <Button variant="ghost" size="sm" onClick={() => {
+                            setProfileData(p => ({ ...p, resumeFile: null }));
+                            setStoredResumeName(null);
+                            localStorage.removeItem("applyos_resume_name");
+                            setParseResult(null);
+                            setTimeout(() => fileInputRef.current?.click(), 50);
+                          }}>
+                            Replace Resume
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* No resume yet — show upload zone */
+                      <div
                         onClick={() => fileInputRef.current?.click()}
                         className={`border-2 border-dashed rounded-2xl p-10 flex flex-col items-center gap-3 cursor-pointer transition-all ${errors.resumeFile ? 'border-red-400 bg-red-50 hover:bg-red-50' : 'border-ink/20 hover:border-accent/40 hover:bg-accent/3'}`}
                       >
                         <Upload className={`size-16 mb-2 ${errors.resumeFile ? 'text-red-400 opacity-80' : 'text-inkMuted opacity-50'}`} />
                         <div className="font-display font-700 text-base uppercase text-ink text-center">DRAG YOUR RESUME HERE</div>
                         <div className="font-body text-sm text-inkMuted text-center">or click to browse</div>
-                        <div className="font-mono text-xs text-inkMuted/50 text-center">PDF only · Max 5MB</div>
-                      </div>
-                    ) : (
-                      <div className="border-2 border-green-300 bg-green-50/50 rounded-2xl p-6 flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-4">
-                          <CheckCircle2 className="size-10 text-green-600" />
-                          <div className="font-mono text-sm text-ink">{profileData.resumeFile.name}</div>
-                        </div>
-                        <Button variant="ghost" size="sm" onClick={() => setProfileData(p => ({ ...p, resumeFile: null }))}>
-                          Re-upload
-                        </Button>
+                        <div className="font-mono text-xs text-inkMuted/50 text-center">PDF · DOCX · TXT · Max 6MB</div>
                       </div>
                     )}
-                    <input ref={fileInputRef} type="file" accept=".pdf" className="hidden" onChange={handleFileChange} />
+                    <input ref={fileInputRef} type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={handleFileChange} />
                     {errors.resumeFile && attemptedSteps.includes(currentStep) && (
                       <p className="font-body text-xs text-red-500 mt-2 flex items-center gap-1">
                         <AlertCircle size={12} />
@@ -923,8 +1138,8 @@ export default function ProfileSetup() {
                     CONTINUE <ArrowRight size={16} className="ml-2" />
                   </Button>
                 ) : (
-                  <Button className="bg-accent hover:bg-accentDark text-white font-display font-700 tracking-wide px-8" onClick={handleComplete}>
-                    COMPLETE PROFILE <CheckCircle2 size={16} className="ml-2" />
+                  <Button className="bg-accent hover:bg-accentDark text-white font-display font-700 tracking-wide px-8" onClick={handleComplete} disabled={isSaving}>
+                    {isSaving ? <><Loader2 size={16} className="mr-2 animate-spin" />SAVING...</> : <>COMPLETE PROFILE <CheckCircle2 size={16} className="ml-2" /></>}
                   </Button>
                 )}
               </div>
@@ -934,6 +1149,59 @@ export default function ProfileSetup() {
 
         </div>
       </div>
+
+      {/* Vault PIN Modal */}
+      {vaultPinModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white border border-ink/20 rounded-2xl p-6 max-w-sm w-full shadow-2xl">
+            <div className="flex items-center gap-2 mb-1">
+              <Lock size={16} className="text-accent" />
+              <h3 className="font-display font-700 text-sm uppercase tracking-wide text-ink">Set Vault PIN</h3>
+            </div>
+            <p className="font-body text-xs text-inkMuted mb-5">
+              Your platform credentials will be encrypted with <span className="font-mono text-ink">AES-256-GCM</span>.
+              Set a 4–8 digit PIN — only you can unlock them.
+            </p>
+            <div className="space-y-3 mb-4">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                placeholder="Enter PIN (4–8 digits)"
+                className="w-full rounded-lg border border-ink/15 bg-bg px-4 h-11 font-mono text-base text-ink text-center tracking-[0.4em] focus:outline-none focus:border-accent transition-all"
+                value={vaultPin}
+                onChange={e => { setVaultPin(e.target.value.replace(/\D/g, "")); setVaultPinError(""); }}
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                placeholder="Confirm PIN"
+                className="w-full rounded-lg border border-ink/15 bg-bg px-4 h-11 font-mono text-base text-ink text-center tracking-[0.4em] focus:outline-none focus:border-accent transition-all"
+                value={vaultPinConfirm}
+                onChange={e => { setVaultPinConfirm(e.target.value.replace(/\D/g, "")); setVaultPinError(""); }}
+              />
+              {vaultPinError && (
+                <p className="font-mono text-xs text-red-500 flex items-center gap-1">
+                  <AlertCircle size={11} /> {vaultPinError}
+                </p>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" className="flex-1 h-10 text-xs font-display uppercase" onClick={() => setVaultPinModal(false)}>
+                Cancel
+              </Button>
+              <Button
+                className="flex-1 h-10 text-xs font-display uppercase bg-accent hover:bg-accentDark"
+                onClick={handlePinConfirm}
+                disabled={vaultPin.length < 4}
+              >
+                <Lock size={12} className="mr-1.5" /> Encrypt & Save
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
